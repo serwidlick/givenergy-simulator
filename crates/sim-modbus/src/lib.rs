@@ -83,6 +83,39 @@ pub const HEADER_SIZE: usize = 2 + 2 + 2 + 1 + 1 + SERIAL_LEN + 8;
 /// serial so the client can identify which inverter is responding.
 pub const INVERTER_SERIAL: [u8; SERIAL_LEN] = *b"GE00000000";
 
+static INVERTER_SERIAL_OVERRIDE: std::sync::OnceLock<[u8; SERIAL_LEN]> = std::sync::OnceLock::new();
+
+/// A serial as it goes on the wire: exactly 10 ASCII letters or digits.
+pub fn parse_serial(serial: &str) -> Result<[u8; SERIAL_LEN], String> {
+    if serial.len() != SERIAL_LEN || !serial.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(format!(
+            "serial must be exactly {SERIAL_LEN} ASCII letters or digits, got {serial:?}"
+        ));
+    }
+    Ok(serial.as_bytes().try_into().expect("length checked"))
+}
+
+/// Make this process answer as `serial` instead of [`INVERTER_SERIAL`], so
+/// the simulator can stand in for a real inverter the cloud knows. Set once,
+/// before the Modbus server starts.
+pub fn set_inverter_serial(serial: &str) -> Result<(), String> {
+    INVERTER_SERIAL_OVERRIDE
+        .set(parse_serial(serial)?)
+        .map_err(|_| "inverter serial is already set".to_string())
+}
+
+/// The inverter serial carried in every inner response payload:
+/// [`set_inverter_serial`]'s, else a valid `GIV_SIM_INVERTER_SERIAL` from the
+/// environment (how the GUI is overridden), else [`INVERTER_SERIAL`].
+pub fn inverter_serial() -> [u8; SERIAL_LEN] {
+    *INVERTER_SERIAL_OVERRIDE.get_or_init(|| {
+        std::env::var("GIV_SIM_INVERTER_SERIAL")
+            .ok()
+            .and_then(|serial| parse_serial(&serial).ok())
+            .unwrap_or(INVERTER_SERIAL)
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Inner Modbus function codes
 // ---------------------------------------------------------------------------
@@ -202,7 +235,7 @@ pub fn build_error_response(
 ) -> Vec<u8> {
     // Inner payload uses INVERTER_SERIAL (not data-adapter serial)
     let mut payload = Vec::with_capacity(SERIAL_LEN + 1);
-    payload.extend_from_slice(&INVERTER_SERIAL);
+    payload.extend_from_slice(&inverter_serial());
     payload.push(exception);
     build_response_with_padding(serial, slave, func | 0x80, &payload, 0x12)
 }
@@ -438,7 +471,7 @@ pub async fn run_modbus_server(
                                 drop(store_guard);
                                 let mut resp_payload =
                                     Vec::with_capacity(SERIAL_LEN + 4 + data.len());
-                                resp_payload.extend_from_slice(&INVERTER_SERIAL);
+                                resp_payload.extend_from_slice(&inverter_serial());
                                 resp_payload.extend_from_slice(&start_addr.to_be_bytes());
                                 resp_payload.extend_from_slice(&count.to_be_bytes());
                                 resp_payload.extend_from_slice(&data);
@@ -694,7 +727,7 @@ pub async fn run_modbus_server(
                             // Inner payload uses INVERTER_SERIAL, not data-adapter serial
                             let mut resp_payload =
                                 Vec::with_capacity(SERIAL_LEN + 4 + reg_data.len());
-                            resp_payload.extend_from_slice(&INVERTER_SERIAL);
+                            resp_payload.extend_from_slice(&inverter_serial());
                             resp_payload.extend_from_slice(&start_addr.to_be_bytes());
                             resp_payload.extend_from_slice(&count.to_be_bytes());
                             resp_payload.extend_from_slice(&reg_data);
@@ -742,7 +775,7 @@ pub async fn run_modbus_server(
                                 // Inner payload uses INVERTER_SERIAL, not data-adapter serial
                                 let resp_payload = {
                                     let mut p = Vec::with_capacity(SERIAL_LEN + 4);
-                                    p.extend_from_slice(&INVERTER_SERIAL);
+                                    p.extend_from_slice(&inverter_serial());
                                     p.extend_from_slice(&address.to_be_bytes());
                                     p.extend_from_slice(&value.to_be_bytes());
                                     p
@@ -1078,6 +1111,14 @@ fn build_evc_error(trans_id: u16, unit_id: u8, func: u8, code: u8) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_serial_takes_exactly_ten_alphanumerics() {
+        assert_eq!(super::parse_serial("CE1234G567"), Ok(*b"CE1234G567"));
+        assert!(super::parse_serial("CE1234G56").is_err());
+        assert!(super::parse_serial("CE1234G56 ").is_err());
+        assert!(super::parse_serial("CE1234G5678").is_err());
+    }
+
     use super::{evc_state_to_registers, meter_slaves_from_store, register_range_overflows};
     use sim_models::{EvcState, PlantState};
     use sim_registers::{RegisterStore, default_register_catalogue};

@@ -165,6 +165,19 @@ enum Commands {
         #[arg(long)]
         battery_cycles: Option<f64>,
 
+        /// Inverter serial to answer as (10 letters or digits).
+        ///
+        /// Lets the simulator stand in for a real inverter the cloud knows,
+        /// e.g. `--inverter-serial CE1234G567`. Omit for `GE00000000`.
+        #[arg(long, value_parser = parse_serial_arg)]
+        inverter_serial: Option<String>,
+
+        /// Serial of the first battery module (10 letters or digits).
+        ///
+        /// Omit for a serial generated for this run.
+        #[arg(long, value_parser = parse_serial_arg)]
+        battery_serial: Option<String>,
+
         /// Solar PV peak capacity in watts.
         ///
         /// Determines maximum generation under ideal conditions.
@@ -372,6 +385,11 @@ fn nearest_battery_size(requested: f64) -> f64 {
 // (see `sim_models::max_batt_w_for_inverter` / `sim_models::max_ac_watts_for`).
 // Local thin wrappers here preserve the call-site shape without re-implementing
 // the tables.
+
+/// Clap parser for `--inverter-serial` / `--battery-serial`.
+fn parse_serial_arg(serial: &str) -> Result<String, String> {
+    sim_modbus::parse_serial(serial).map(|_| serial.to_string())
+}
 
 /// Build the battery modules for `simulate`: `count` (clamped 1-6) modules
 /// of the nearest supported size, at `soc_percent` (clamped 0-100) and
@@ -694,6 +712,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             soc,
             battery_soh,
             battery_cycles,
+            inverter_serial,
+            battery_serial,
             solar_peak,
             load_level,
             load_profile,
@@ -715,6 +735,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             evc_session_energy,
             evc_port,
         } => {
+            if let Some(serial) = &inverter_serial {
+                sim_modbus::set_inverter_serial(serial)?;
+            }
             simulate(
                 &inverter,
                 batteries,
@@ -722,6 +745,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 soc,
                 battery_soh,
                 battery_cycles,
+                battery_serial.as_deref(),
                 solar_peak,
                 load_level,
                 &load_profile,
@@ -881,6 +905,7 @@ async fn simulate(
     soc: f64,
     battery_soh: f64,
     battery_cycles: Option<f64>,
+    battery_serial: Option<&str>,
     solar_peak: f64,
     load_level: f64,
     load_profile: &str,
@@ -927,6 +952,9 @@ async fn simulate(
             .batteries
             .iter_mut()
             .for_each(|b| b.set_cycles(cycles));
+    }
+    if let (Some(serial), Some(first)) = (battery_serial, state.batteries.first_mut()) {
+        first.serial = serial.to_string();
     }
     state.sync_battery_from_vec();
 
