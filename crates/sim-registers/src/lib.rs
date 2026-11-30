@@ -247,6 +247,17 @@ fn encode_serial_regs(serial: &str) -> [u16; 5] {
 /// `BAT0000001`, ... Never moves with the SOC: clients key battery history by
 /// it (HEM #476).
 fn lv_battery_serial(battery: &sim_models::BatteryState, module_index: usize) -> String {
+    // `GIV_SIM_BATTERY_SERIAL` renames module 0 so the GUI simulator can stand
+    // in for a battery the cloud knows (10 letters or digits, else ignored).
+    static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let first = OVERRIDE.get_or_init(|| {
+        std::env::var("GIV_SIM_BATTERY_SERIAL")
+            .ok()
+            .filter(|s| s.len() == 10 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    if let (0, Some(serial)) = (module_index, first) {
+        return serial.clone();
+    }
     if battery.serial.is_empty() {
         format!("BAT{:07}", module_index + 1)
     } else {
